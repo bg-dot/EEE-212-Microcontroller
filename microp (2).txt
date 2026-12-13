@@ -9,8 +9,12 @@
 // External LED
 #define EXT_LED_PORT PTD
 
-#define EXT_LED_RED  (1 << 4)   // PTD0
-#define EXT_LED_BLUE  (1 << 5)   // PTD1
+// RGB LED, common anode: a LOW pin turns its colour ON. (PTD0-3 drive the LCD.)
+#define EXT_LED_RED  (1 << 4)   // PTD4
+#define EXT_LED_BLUE  (1 << 5)   // PTD5
+
+#define NEAR_CM   20.0f   // red, and the beam stops on the object
+#define CLOSE_CM   5.0f   // red/blue blink
 
 // --- Pin Definitions ---
 #define SERVO_MCU_PORT          PORTA
@@ -170,10 +174,11 @@ void HCSR04_init(void) {
     SIM->SCGC5 |= SIM_SCGC5_PORTD_MASK; // Ensure PORTD clock is enabled
     SIM->SCGC5 |= SIM_SCGC5_PORTD_MASK; // Port D saatini a 
 
-    PORTD->PCR[4] = PORT_PCR_MUX(1);    // PTD0 = GPIO (Kirmizi)
-    PORTD->PCR[5] = PORT_PCR_MUX(1);    // PTD1 = GPIO (Mavi)
+    PORTD->PCR[4] = PORT_PCR_MUX(1);    // PTD4 = GPIO (Kirmizi)
+    PORTD->PCR[5] = PORT_PCR_MUX(1);    // PTD5 = GPIO (Mavi)
 
-    PTD->PDDR |= EXT_LED_RED | EXT_LED_BLUE;    // PTD0 ve PTD1  ikis
+    PTD->PDDR |= EXT_LED_RED | EXT_LED_BLUE;    // PTD4 ve PTD5 cikis
+    PTD->PSOR = EXT_LED_RED | EXT_LED_BLUE;     // ikisi de kapali
 }
 
 
@@ -206,96 +211,56 @@ float MeasureDistance(void) {
 }
 
 
+// Writes "xx.x cm" into buf[at..at+6]; clamps to 0.0-99.9.
+static void put_distance(char *buf, int at, float cm) {
+    int t = (int)(cm * 10.0f);
+    if (t < 0) t = 0;
+    if (t > 999) t = 999;
+    buf[at + 0] = (t / 100) % 10 + '0';
+    buf[at + 1] = (t / 10) % 10 + '0';
+    buf[at + 2] = '.';
+    buf[at + 3] = t % 10 + '0';
+    buf[at + 4] = ' ';
+    buf[at + 5] = 'c';
+    buf[at + 6] = 'm';
+}
+
+static void put_text(char *buf, int at, const char *txt) {
+    while (*txt && at < 16) buf[at++] = *txt++;
+}
+
 void update_lcd_distance(float current_dist) {
     char lcd_buffer[17]; // 16 chars for display + 1 for null terminator
-    LCD_cmd(0xC0);      // Move cursor to beginning of the second line
-
-    // Initialize buffer with spaces to clear previous content
     for (int k = 0; k < 16; k++) lcd_buffer[k] = ' ';
     lcd_buffer[16] = '\0';
 
-    // Range check (assuming current_dist is in cm). Also checks for error codes from MeasureDistance.
-    if ( current_dist > 20.0f || current_dist < 0.0f) {
-        // Original message for out-of-range/error
-			        int distance_val_tenths_cm = (int)(current_dist * 10.0f);
-         lcd_buffer[10] = (distance_val_tenths_cm / 100) % 10 + '0'; // Tens digit of cm
-        lcd_buffer[11] = (distance_val_tenths_cm / 10) % 10 + '0';  // Ones digit of cm
-        lcd_buffer[12] = '.';
-        lcd_buffer[13] = distance_val_tenths_cm % 10 + '0';         // Tenths digit of cm
-        lcd_buffer[14] = 'c';
-        lcd_buffer[15] = 'm';
- 
-  			lcd_buffer[0] = 'N'; lcd_buffer[1] = 'O'; lcd_buffer[2] = 'R'; lcd_buffer[3] = 'M';
-        lcd_buffer[4] = 'A'; lcd_buffer[5] = 'L'; lcd_buffer[6] = ' '; lcd_buffer[7] = ' ';
-        lcd_buffer[8] = ' '; // "NORMAL.."
-        // Remaining characters are spaces
-        // Sonra Mavi
+    if (current_dist < 0.0f) {
+        // MeasureDistance returned -1 (no echo started) or -2 (echo never ended).
+        // These used to fall into the NORMAL branch and print garbage digits.
+        put_text(lcd_buffer, 0, current_dist < -1.5f ? "SENSOR TIMEOUT" : "NO ECHO");
+        PTD->PSOR = EXT_LED_RED | EXT_LED_BLUE;     // both off
+    } else if (current_dist > NEAR_CM) {
+        put_text(lcd_buffer, 0, "NORMAL");
+        put_distance(lcd_buffer, 9, current_dist);
         PTD->PSOR = EXT_LED_RED;  // Kirmizi Kapali
-        PTD->PCOR = EXT_LED_BLUE; // Mavi A 
-    } else if(current_dist > 5.0f) {
-        PTD->PCOR = EXT_LED_RED;  // Kirmizi A  (LOW = ON)
-        PTD->PSOR = EXT_LED_BLUE; // Mavi Kapali (HIGH = OFF)
-			        int distance_val_tenths_cm = (int)(current_dist * 10.0f);
-
-        // Clamp to displayable range 0.0 cm to 99.9 cm
-        if (distance_val_tenths_cm < 0) distance_val_tenths_cm = 0;
-        if (distance_val_tenths_cm > 999) distance_val_tenths_cm = 999;
-
-        lcd_buffer[0] = (distance_val_tenths_cm / 100) % 10 + '0'; // Tens digit of cm
-        lcd_buffer[1] = (distance_val_tenths_cm / 10) % 10 + '0';  // Ones digit of cm
-        lcd_buffer[2] = '.';
-        lcd_buffer[3] = distance_val_tenths_cm % 10 + '0';         // Tenths digit of cm
-        lcd_buffer[4] = ' ';
-        lcd_buffer[5] = 'c';
-        lcd_buffer[6] = 'm';
-						lcd_buffer[7] = ' ';
-						lcd_buffer[8] = 'C';
-			lcd_buffer[9] = 'A';
-						lcd_buffer[10] = 'U';
-			lcd_buffer[11] = 'T';
-							lcd_buffer[12] = 'I';
-			lcd_buffer[13] = 'O';
-							lcd_buffer[14] = 'N';
-			lcd_buffer[15] = '!';
-		} else {
-        PTD->PCOR = EXT_LED_RED;  // Kirmizi Aç (LOW = ON)
-        PTD->PSOR = EXT_LED_BLUE; // Mavi Kapali (HIGH = OFF)
-        Delay(500000);
-
-        // Sonra Mavi
-        PTD->PSOR = EXT_LED_RED;  // Kirmizi Kapali
-        PTD->PCOR = EXT_LED_BLUE; // Mavi Aç
-        Delay(500000);
-			
-        // Sonra Mavi
-        // Format as "  XX.X cm     "
-        // Convert cm to tenths of cm for integer arithmetic
-        int distance_val_tenths_cm = (int)(current_dist * 10.0f);
-
-
-        if (distance_val_tenths_cm < 0) distance_val_tenths_cm = 0;
-        if (distance_val_tenths_cm > 999) distance_val_tenths_cm = 999;
-
-        lcd_buffer[0] = (distance_val_tenths_cm / 100) % 10 + '0'; // Tens digit of cm
-        lcd_buffer[1] = (distance_val_tenths_cm / 10) % 10 + '0';  // Ones digit of cm
-        lcd_buffer[2] = '.';
-        lcd_buffer[3] = distance_val_tenths_cm % 10 + '0';         // Tenths digit of cm
-        lcd_buffer[4] = ' ';
-        lcd_buffer[5] = 'c';
-        lcd_buffer[6] = 'm';
-						lcd_buffer[7] = ' ';
-						lcd_buffer[8] = 'C';
-			lcd_buffer[9] = 'A';
-						lcd_buffer[10] = 'U';
-			lcd_buffer[11] = 'T';
-							lcd_buffer[12] = 'I';
-			lcd_buffer[13] = 'O';
-							lcd_buffer[14] = 'N';
-			lcd_buffer[15] = '!';
-        // Remaining characters (9-15) are spaces.
+        PTD->PCOR = EXT_LED_BLUE; // Mavi Acik
+    } else {
+        put_distance(lcd_buffer, 0, current_dist);
+        put_text(lcd_buffer, 8, "CAUTION!");
+        if (current_dist > CLOSE_CM || ((msTicks / 250) & 1) == 0) {
+            PTD->PCOR = EXT_LED_RED;  // Kirmizi Acik
+            PTD->PSOR = EXT_LED_BLUE; // Mavi Kapali
+        } else {
+            // Under 5 cm: alternate red/blue every 250 ms. Driven by msTicks
+            // instead of two blocking Delay(500000) calls, so the button and
+            // the sensor are still read while it blinks.
+            PTD->PSOR = EXT_LED_RED;
+            PTD->PCOR = EXT_LED_BLUE;
+        }
     }
+    LCD_cmd(0xC0);      // Move cursor to beginning of the second line
     LCD_print(lcd_buffer);
-	}
+}
 
 int main(void) {
     SystemCoreClockUpdate();
@@ -315,27 +280,25 @@ int main(void) {
     uint8_t button_is_held = 0;
     uint8_t button_prev_state = 1; // Assume not pressed initially (logic high due to pull-up)
 
-    float dist_cm = 0.0f;
-
     LCD_cmd(0x80);          // Move cursor to beginning of the first line
-    LCD_print("DISTANCE:         "); // Print label and pad with spaces
+    LCD_print("DISTANCE:       ");
 
+    // One loop does everything. The button used to be read only while the
+    // distance was above 20 cm, so holding it near an object did nothing and
+    // a press or release there was missed.
     while (1) {
+        float dist_cm = MeasureDistance();
+        update_lcd_distance(dist_cm);
+        int target_near = (dist_cm >= 0.0f && dist_cm <= NEAR_CM);
 
-
-				dist_cm = MeasureDistance();
-				update_lcd_distance(dist_cm);
-			  while (dist_cm > 20.0f) {
-							uint8_t current_button_state = (BUTTON_GPIO_PORT->PDIR & (1U << BUTTON_PIN_NUMBER)) ? 1 : 0;
+        uint8_t current_button_state = (BUTTON_GPIO_PORT->PDIR & (1U << BUTTON_PIN_NUMBER)) ? 1 : 0;
         // Button press detection (falling edge: 1 -> 0)
         if (button_prev_state == 1 && current_button_state == 0) {
             delay_ms_servo(50); // Debounce delay
-            current_button_state = (BUTTON_GPIO_PORT->PDIR & (1U << BUTTON_PIN_NUMBER)) ? 1 : 0; // Re-check state
+            current_button_state = (BUTTON_GPIO_PORT->PDIR & (1U << BUTTON_PIN_NUMBER)) ? 1 : 0;
             if (current_button_state == 0) { // Confirmed press
                 button_is_held = 1;
-                overall_sweep_toggle_direction = !overall_sweep_toggle_direction; // Toggle overall start direction
-
-                // Set initial sweep parameters based on overall_sweep_toggle_direction
+                overall_sweep_toggle_direction = !overall_sweep_toggle_direction;
                 if (overall_sweep_toggle_direction) {
                     sweep_direction_forward = 1; // Min to Max
                     current_servo_ticks = servo_sweep_min_ticks;
@@ -348,44 +311,32 @@ int main(void) {
         }
         // Button release detection (rising edge: 0 -> 1)
         else if (button_prev_state == 0 && current_button_state == 1) {
-            // No debounce needed for release if action is simple
-            button_is_held = 0;
-            // Servo stops at its current position when button is released.
+            button_is_held = 0; // Servo stops at its current position.
         }
         button_prev_state = current_button_state;
 
-        // Perform actions based on button state
-        if (button_is_held) {
-            dist_cm = MeasureDistance();
-            update_lcd_distance(dist_cm);
-
-            // Servo sweep logic
-            if (sweep_direction_forward) { // Sweeping from min towards max
+        if (button_is_held && !target_near) {
+            // Sweep. When something is within NEAR_CM the beam holds still and
+            // points at it until it moves away.
+            if (sweep_direction_forward) {
                 current_servo_ticks += SERVO_SWEEP_STEP;
                 if (current_servo_ticks >= servo_sweep_max_ticks) {
                     current_servo_ticks = servo_sweep_max_ticks;
-                    sweep_direction_forward = 0; // Reverse sweep direction
+                    sweep_direction_forward = 0;
                 }
-            } else { // Sweeping from max towards min
-                // Check for unsigned underflow before subtracting if current_servo_ticks is very small
-                if (current_servo_ticks <= servo_sweep_min_ticks || current_servo_ticks < SERVO_SWEEP_STEP) {
-                     current_servo_ticks = servo_sweep_min_ticks;
-                     sweep_direction_forward = 1; // Reverse sweep direction
+            } else {
+                if (current_servo_ticks <= servo_sweep_min_ticks + SERVO_SWEEP_STEP) {
+                    current_servo_ticks = servo_sweep_min_ticks;
+                    sweep_direction_forward = 1;
                 } else {
                     current_servo_ticks -= SERVO_SWEEP_STEP;
-                    if (current_servo_ticks <= servo_sweep_min_ticks) { // Re-check after subtraction
-                        current_servo_ticks = servo_sweep_min_ticks;
-                        sweep_direction_forward = 1; // Reverse sweep direction
-                    }
                 }
             }
             TPM1->CONTROLS[SERVO_TPM_CHANNEL].CnV = current_servo_ticks;
             delay_ms_servo(SERVO_SWEEP_delay_ms_servo); // Controls speed of sweep steps
-        } else { // Button is not held
-
-            delay_ms_servo(250); // Refresh rate for distance measurement when not sweeping (approx 4Hz)
-         }
-				dist_cm = MeasureDistance();
-				update_lcd_distance(dist_cm);    } // end while(1)
-}
+        } else {
+            // Faster refresh while something is close, so the blink keeps time.
+            delay_ms_servo(target_near ? 50 : 250);
+        }
+    }
 }
